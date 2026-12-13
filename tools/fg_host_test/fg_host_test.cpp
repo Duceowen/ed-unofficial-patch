@@ -106,6 +106,31 @@ void testHandoff() {
           "the same allocator can be reused after its fence completes");
 }
 
+void testFullscreenTransition() {
+    check(!fgFullscreenTransitionNeedsResize(false, true, false, false, false),
+          "a proven windowed no-op SetFullscreenState(FALSE) does not force a resize");
+    check(!fgFullscreenTransitionNeedsResize(true, true, true, true, false),
+          "a proven fullscreen no-op SetFullscreenState(TRUE, nullptr) does not force a resize");
+    check(fgFullscreenTransitionNeedsResize(true, true, true, true, true),
+          "SetFullscreenState(TRUE, target) forces a resize in case the fullscreen output changed");
+    check(fgFullscreenTransitionNeedsResize(false, true, false, true, false),
+          "entering exclusive fullscreen forces a resize");
+    check(fgFullscreenTransitionNeedsResize(true, true, true, false, false),
+          "leaving exclusive fullscreen forces a resize");
+    check(fgFullscreenTransitionNeedsResize(false, true, true, false, false),
+          "leaving fullscreen entered via Alt+Enter since the last Present forces a resize");
+    check(fgFullscreenTransitionNeedsResize(true, true, false, false, false),
+          "an unsynced Alt+Enter exit to windowed still forces a resize before clearing cached fullscreen");
+    check(fgFullscreenTransitionNeedsResize(false, true, true, true, false),
+          "an unsynced Alt+Enter entry to fullscreen still forces a resize before caching fullscreen");
+    check(fgFullscreenTransitionNeedsResize(true, true, false, true, false),
+          "re-entering fullscreen after an Alt+Enter exit forces a resize");
+    check(fgFullscreenTransitionNeedsResize(false, false, false, false, false),
+          "failing GetFullscreenState forces a resize because unchanged windowed state is unproven");
+    check(fgFullscreenTransitionNeedsResize(true, false, true, true, false),
+          "failing GetFullscreenState forces a resize because unchanged fullscreen state is unproven");
+}
+
 #ifdef _WIN32
 class Backend final : public IFgBackend {
 public:
@@ -161,6 +186,22 @@ void testBackendRollback() {
     }
     check(shutdowns == 2, "destruction does not stop the partial presenter again");
 }
+
+void testHostTag() {
+    unsigned shutdowns = 0, presenterAttempts = 0;
+    {
+        FgHost host(std::make_unique<Backend>(shutdowns, presenterAttempts, false), "custom-fg", "");
+        check(std::strcmp(host.Tag(), "custom-fg") == 0, "FgHost exposes the backend log tag");
+    }
+    {
+        FgHost host(std::make_unique<Backend>(shutdowns, presenterAttempts, false), nullptr, "");
+        check(std::strcmp(host.Tag(), "fg") == 0, "FgHost falls back to 'fg' when logTag is null");
+    }
+    {
+        FgHost host(std::make_unique<Backend>(shutdowns, presenterAttempts, false), "", "");
+        check(std::strcmp(host.Tag(), "fg") == 0, "FgHost falls back to 'fg' when logTag is empty");
+    }
+}
 #endif
 
 }  // namespace
@@ -174,8 +215,10 @@ int main(int argc, char** argv) {
     testDroppedFrameHistory();
     testFallback();
     testHandoff();
+    testFullscreenTransition();
 #ifdef _WIN32
     testBackendRollback();
+    testHostTag();
 #endif
     std::printf("fg_host_test: %u checks, %u failed\n", checks, failures);
     return failures ? 1 : 0;
