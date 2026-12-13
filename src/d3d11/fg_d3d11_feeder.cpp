@@ -221,6 +221,18 @@ void pauseBackend(Bridge& b) {
     checkBackend(b);
 }
 
+FgAdapterVendor adapterVendorFor(IUnknown* device) {
+    if (!device) return FgAdapterVendor::Unknown;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.GetAddressOf()))) ||
+        FAILED(dxgi->GetAdapter(adapter.GetAddressOf())) ||
+        FAILED(adapter->GetDesc(&desc)))
+        return FgAdapterVendor::Unknown;
+    return fgAdapterVendorFromId(desc.VendorId);
+}
+
 // Share the XeSS-SR queue when it is selected at launch. The independent
 // queue needs only the game's adapter and the frame generation SDK.
 bool openD3D12(Bridge& b, IUnknown* device, bool xessSr, char* why, size_t whySize) {
@@ -952,7 +964,9 @@ const char* fgD3d11LogTag() { return g_bridge ? g_bridge->host.Tag() : "fg"; }
 bool fgD3d11WantsTemporalInputs() {
     const Bridge* b = g_bridge;
     return b && b->host.Presenter() && !b->routes.Failed() && !b->routes.FellBack() &&
-           runtimeFlatProfile() && settings().temporal && keepFrameGeneration(settings().request, b->choice);
+           settings().temporal &&
+           frameGenerationSessionLifecycle(runtimeFlatProfile(), settings().request, b->choice) ==
+               FgSessionLifecycle::Active;
 }
 
 HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* height, UINT format) {
@@ -977,8 +991,9 @@ HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* hei
     std::unique_ptr<Bridge> b;
     UINT queryWidth = *width, queryHeight = *height;
     clientSize(realWindow, &queryWidth, &queryHeight);
-    for (FgChoice selected = selectFrameGeneration(request, candidates); selected != FgChoice::Off;
-         selected = selectFrameGeneration(request, candidates)) {
+    const FgAdapterVendor vendor = adapterVendorFor(device);
+    for (FgChoice selected = selectFrameGeneration(request, candidates, vendor); selected != FgChoice::Off;
+         selected = selectFrameGeneration(request, candidates, vendor)) {
         if (selected == FgChoice::Dlss) candidates.dlss = false;
         else if (selected == FgChoice::Fsr) candidates.fsr = false;
         else candidates.xess = false;
@@ -1083,7 +1098,8 @@ HRESULT xessFgPresent(IDXGISwapChain* hidden, UINT syncInterval, UINT flags) {
     threadCheck(*b, "Present");
     checkBackend(*b);
     if (b->backendPause && !b->routes.FellBack() && !(flags & DXGI_PRESENT_TEST) &&
-        (!runtimeFlatProfile() || !keepFrameGeneration(settings().request, b->choice)))
+        frameGenerationSessionLifecycle(runtimeFlatProfile(), settings().request, b->choice) ==
+            FgSessionLifecycle::Retire)
         fault(*b, "%s no longer owns flat presentation", frameGenerationName(b->choice));
     if (b->routes.Failed()) fallBack(*b);
     refreshFullscreen(*b);

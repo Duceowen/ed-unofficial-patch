@@ -73,6 +73,117 @@ void testBackendSelection() {
           "the active schema owns the settings shown in both panels");
 }
 
+void testVendorAutoPriority() {
+    check(fgAdapterVendorFromId(0x10DEu) == FgAdapterVendor::Nvidia &&
+              fgAdapterVendorFromId(0x1002u) == FgAdapterVendor::Amd &&
+              fgAdapterVendorFromId(0x8086u) == FgAdapterVendor::Intel &&
+              fgAdapterVendorFromId(0u) == FgAdapterVendor::Unknown &&
+              fgAdapterVendorFromId(0x1414u) == FgAdapterVendor::Unknown,
+          "PCI vendor IDs map to NVIDIA, AMD, Intel, or Unknown");
+
+    const FgRequest automatic = settings("auto", false, 1, 2);
+    const FgCandidates none{false, false, false};
+    const FgCandidates all{true, true, true};
+    const FgCandidates xessOnly{true, false, false};
+    const FgCandidates dlssOnly{false, true, false};
+    const FgCandidates fsrOnly{false, false, true};
+    const FgCandidates xessAndFsr{true, false, true};
+    const FgCandidates xessAndDlss{true, true, false};
+    const FgCandidates dlssAndFsr{false, true, true};
+
+    // NVIDIA: DLSS -> XeSS -> FSR
+    check(selectFrameGeneration(automatic, all, FgAdapterVendor::Nvidia) == FgChoice::Dlss &&
+              selectFrameGeneration(automatic, xessAndFsr, FgAdapterVendor::Nvidia) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, fsrOnly, FgAdapterVendor::Nvidia) == FgChoice::Fsr &&
+              selectFrameGeneration(automatic, xessOnly, FgAdapterVendor::Nvidia) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, dlssOnly, FgAdapterVendor::Nvidia) == FgChoice::Dlss &&
+              selectFrameGeneration(automatic, none, FgAdapterVendor::Nvidia) == FgChoice::Off,
+          "Auto on NVIDIA prefers DLSS, then XeSS, then FSR");
+
+    // AMD: FSR -> XeSS -> DLSS
+    check(selectFrameGeneration(automatic, all, FgAdapterVendor::Amd) == FgChoice::Fsr &&
+              selectFrameGeneration(automatic, xessAndDlss, FgAdapterVendor::Amd) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, dlssOnly, FgAdapterVendor::Amd) == FgChoice::Dlss &&
+              selectFrameGeneration(automatic, xessOnly, FgAdapterVendor::Amd) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, fsrOnly, FgAdapterVendor::Amd) == FgChoice::Fsr &&
+              selectFrameGeneration(automatic, none, FgAdapterVendor::Amd) == FgChoice::Off,
+          "Auto on AMD prefers FSR, then XeSS, then DLSS");
+
+    // Intel: XeSS -> FSR -> DLSS (preserves 3x/4x XeSS-FG on Intel Arc)
+    check(selectFrameGeneration(automatic, all, FgAdapterVendor::Intel) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, dlssAndFsr, FgAdapterVendor::Intel) == FgChoice::Fsr &&
+              selectFrameGeneration(automatic, dlssOnly, FgAdapterVendor::Intel) == FgChoice::Dlss &&
+              selectFrameGeneration(automatic, fsrOnly, FgAdapterVendor::Intel) == FgChoice::Fsr &&
+              selectFrameGeneration(automatic, xessOnly, FgAdapterVendor::Intel) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, none, FgAdapterVendor::Intel) == FgChoice::Off,
+          "Auto on Intel prefers XeSS, then FSR, then DLSS");
+
+    // Unknown (explicit and default): DLSS -> FSR -> XeSS
+    check(selectFrameGeneration(automatic, all, FgAdapterVendor::Unknown) == FgChoice::Dlss &&
+              selectFrameGeneration(automatic, xessAndFsr, FgAdapterVendor::Unknown) == FgChoice::Fsr &&
+              selectFrameGeneration(automatic, xessOnly, FgAdapterVendor::Unknown) == FgChoice::Xess &&
+              selectFrameGeneration(automatic, none, FgAdapterVendor::Unknown) == FgChoice::Off,
+          "Auto on Unknown vendor preserves DLSS, then FSR, then XeSS order");
+
+    // Explicit requests behave identically regardless of adapter vendor.
+    const FgRequest reqDlss = settings("dlss", false, 1, 2);
+    const FgRequest reqFsr = settings("fsr", false, 1, 2);
+    const FgRequest reqXess = settings("xess", false, 1, 2);
+    const FgRequest reqOff = settings("off", true, 3, 4);
+    for (FgAdapterVendor v : {FgAdapterVendor::Unknown, FgAdapterVendor::Nvidia,
+                              FgAdapterVendor::Amd, FgAdapterVendor::Intel}) {
+        check(selectFrameGeneration(reqDlss, all, v) == FgChoice::Dlss &&
+                  selectFrameGeneration(reqDlss, xessAndFsr, v) == FgChoice::Off &&
+                  selectFrameGeneration(reqFsr, all, v) == FgChoice::Fsr &&
+                  selectFrameGeneration(reqFsr, xessAndDlss, v) == FgChoice::Off &&
+                  selectFrameGeneration(reqXess, all, v) == FgChoice::Xess &&
+                  selectFrameGeneration(reqXess, dlssAndFsr, v) == FgChoice::Off &&
+                  selectFrameGeneration(reqOff, all, v) == FgChoice::Off,
+              "explicit frame generation choices ignore adapter vendor preference");
+    }
+}
+
+void testSessionLifecycle() {
+    const FgRequest reqAuto = settings("auto", false, 1, 2);
+    const FgRequest reqDlss = settings("dlss", false, 1, 2);
+    const FgRequest reqFsr = settings("fsr", false, 1, 2);
+    const FgRequest reqXess = settings("xess", false, 1, 2);
+    const FgRequest reqOff = settings("off", false, 1, 2);
+
+    // Stepping fix.frame_generation in F8 while staying in flat profile only pauses;
+    // stepping back to the session backend or Auto resumes without retiring the bridge.
+    check(frameGenerationSessionLifecycle(true, reqFsr, FgChoice::Fsr) == FgSessionLifecycle::Active &&
+              frameGenerationSessionLifecycle(true, reqDlss, FgChoice::Fsr) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqXess, FgChoice::Fsr) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqOff, FgChoice::Fsr) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqAuto, FgChoice::Fsr) == FgSessionLifecycle::Active &&
+              frameGenerationSessionLifecycle(true, reqFsr, FgChoice::Fsr) == FgSessionLifecycle::Active,
+          "cycling fix.frame_generation in flat pauses an FSR session instead of retiring it");
+
+    check(frameGenerationSessionLifecycle(true, reqDlss, FgChoice::Dlss) == FgSessionLifecycle::Active &&
+              frameGenerationSessionLifecycle(true, reqFsr, FgChoice::Dlss) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqOff, FgChoice::Dlss) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqAuto, FgChoice::Dlss) == FgSessionLifecycle::Active,
+          "cycling fix.frame_generation in flat pauses a DLSS session instead of retiring it");
+
+    check(frameGenerationSessionLifecycle(true, reqXess, FgChoice::Xess) == FgSessionLifecycle::Active &&
+              frameGenerationSessionLifecycle(true, reqDlss, FgChoice::Xess) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqOff, FgChoice::Xess) == FgSessionLifecycle::Pause &&
+              frameGenerationSessionLifecycle(true, reqAuto, FgChoice::Xess) == FgSessionLifecycle::Active,
+          "cycling fix.frame_generation in flat pauses an XeSS session instead of retiring it");
+
+    check(frameGenerationSessionLifecycle(true, reqAuto, FgChoice::Off) == FgSessionLifecycle::Pause,
+          "an inactive session stays paused while in flat profile");
+
+    // Leaving the flat profile retires the session backend permanently.
+    check(frameGenerationSessionLifecycle(false, reqFsr, FgChoice::Fsr) == FgSessionLifecycle::Retire &&
+              frameGenerationSessionLifecycle(false, reqDlss, FgChoice::Dlss) == FgSessionLifecycle::Retire &&
+              frameGenerationSessionLifecycle(false, reqXess, FgChoice::Xess) == FgSessionLifecycle::Retire &&
+              frameGenerationSessionLifecycle(false, reqAuto, FgChoice::Dlss) == FgSessionLifecycle::Retire &&
+              frameGenerationSessionLifecycle(false, reqOff, FgChoice::Fsr) == FgSessionLifecycle::Retire,
+          "leaving the flat profile retires the session backend");
+}
+
 void testDlssTiming() {
     using Phase = DlssFgPhase;
     DlssFgFrameOrder order;
@@ -370,6 +481,8 @@ int main(int argc, char** argv) {
     }
     testSubmittedTags();
     testBackendSelection();
+    testVendorAutoPriority();
+    testSessionLifecycle();
     testDlssTiming();
     testCurrentFrameSources();
     testCopiedInputHistory();
