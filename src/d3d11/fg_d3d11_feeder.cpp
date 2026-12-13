@@ -191,8 +191,8 @@ void fault(Bridge& b, const char* format, ...) {
     va_start(args, format);
     std::vsnprintf(text, sizeof(text), format, args);
     va_end(args);
-    Log::get().note("xess-fg: %s; frame generation stops for this session, and Elite's frame goes to the window "
-                    "through a plain D3D11 swap chain", text);
+    Log::get().note("%s: %s; frame generation stops for this session, and Elite's frame goes to the window "
+                    "through a plain D3D11 swap chain", b.host.Tag(), text);
     char problem[240];
     std::snprintf(problem, sizeof(problem), "stopped: %s", text);
     xessFgNoteProblem(problem);
@@ -217,7 +217,7 @@ bool openD3D12(Bridge& b, IUnknown* device, bool xessSr, char* why, size_t whySi
         b.queue.Attach(shared.queue);
         b.sharedXessQueue = true;
     } else {
-        if (reason) Log::get().note("xess-fg: XeSS-SR queue unavailable (%s); opening the frame generation queue", reason);
+        if (reason) Log::get().note("%s: XeSS-SR queue unavailable (%s); opening the frame generation queue", b.host.Tag(), reason);
         DXGI_ADAPTER_DESC adapter{};
         if (!d3d11Dx12OpenDevice(b.d11.Get(), &b.d12Module.handle, b.d12.GetAddressOf(), &adapter, why, whySize)) return false;
         D3D12_COMMAND_QUEUE_DESC desc{};
@@ -297,7 +297,7 @@ bool drainQueue(Bridge& b, char* why, size_t whySize) {
 bool drainQueue(Bridge& b) {
     char why[200] = "";
     if (drainQueue(b, why, sizeof(why))) return true;
-    Log::get().note("xess-fg: queue drain failed: %s", why);
+    Log::get().note("%s: queue drain failed: %s", b.host.Tag(), why);
     return false;
 }
 
@@ -335,8 +335,8 @@ void keepQueueResources(Bridge& b) {
     kept->queue = b.queue;
     kept->renderInputs = std::move(b.renderInputs);
     kept->d12Module = std::exchange(b.d12Module.handle, nullptr);
-    Log::get().note("xess-fg: the D3D12 queue did not finish; the bridge's copy lists and shared texture are kept, "
-                    "not released, in case the GPU still uses them");
+    Log::get().note("%s: the D3D12 queue did not finish; the bridge's copy lists and shared texture are kept, "
+                    "not released, in case the GPU still uses them", b.host.Tag());
 }
 
 DXGI_FORMAT proxyFormatFor(UINT format) {
@@ -412,9 +412,9 @@ bool shareTexture(Bridge& b, UINT width, UINT height, DXGI_FORMAT format, const 
                                               &handle, why, whySize);
     if (handle) CloseHandle(handle);   // both opened objects keep the resource
     if (opened)
-        Log::get().note("xess-fg: shared %s %ux%u format=%u D3D11->D3D12 open ok", role, width, height, unsigned(format));
+        Log::get().note("%s: shared %s %ux%u format=%u D3D11->D3D12 open ok", b.host.Tag(), role, width, height, unsigned(format));
     else
-        Log::get().note("xess-fg: refused: %s", why);
+        Log::get().note("%s: refused: %s", b.host.Tag(), why);
     return opened;
 }
 
@@ -455,7 +455,8 @@ bool makeShared(Bridge& b, char* why, size_t whySize) {
     if (!shareTexture(b, b.width, b.height, b.format, "HUD-less color",
                       b.hudless11, b.hudlessKey, b.hudless12, reason, sizeof(reason))) {
         b.hudless12.Reset(); b.hudlessKey.Reset(); b.hudless11.Reset();   // a half-made share is not used
-        Log::get().note("xess-fg: hud-less picture not made: %s; the frames are tagged from the back buffer", reason[0] ? reason : "unknown");
+        Log::get().note("%s: hud-less picture not made: %s; the frames are tagged from the back buffer",
+                        b.host.Tag(), reason[0] ? reason : "unknown");
     }
     {
         D3D11_TEXTURE2D_DESC desc{};
@@ -493,7 +494,7 @@ void syncProxy(Bridge& b, UINT width, UINT height, UINT sourceFormat, bool force
     if (b.routes.Failed() || !b.host.Presenter()) return;
     const DXGI_FORMAT format = proxyFormatFor(sourceFormat);
     if (format == DXGI_FORMAT_UNKNOWN) {
-        fault(b, "Elite's back buffer is now format %u, which XeSS-FG does not present (RGBA8, BGRA8, RGB10A2)", sourceFormat);
+        fault(b, "Elite's back buffer is now format %u, which frame generation does not present (RGBA8, BGRA8, RGB10A2)", sourceFormat);
         return;
     }
     if (!force && width == b.width && height == b.height && format == b.format && b.shared11) return;
@@ -516,8 +517,8 @@ void syncProxy(Bridge& b, UINT width, UINT height, UINT sourceFormat, bool force
         fault(b, "resize to %ux%u: %s", width, height, why);
         return;
     }
-    b.host.InvalidateEnableState();   // re-assert after the size change; XeSS-FG resets its history across it
-    Log::get().note("xess-fg: resized to %ux%u format=%u", width, height, unsigned(format));
+    b.host.InvalidateEnableState();   // re-assert after the size change; frame generation resets its history across it
+    Log::get().note("%s: resized to %ux%u format=%u", b.host.Tag(), width, height, unsigned(format));
 }
 
 // The plain swap chain follows Elite's back buffer the same way.
@@ -527,15 +528,15 @@ bool syncPlain(Bridge& b, UINT width, UINT height, UINT sourceFormat, bool force
     DXGI_SWAP_CHAIN_DESC1 desc{};
     if (FAILED(b.plain->GetDesc1(&desc)) || format == DXGI_FORMAT_UNKNOWN) {
         if (force)
-            Log::get().note("xess-fg: plain swap chain not resized after the fullscreen switch: its description is unreadable, or "
-                            "Elite's back buffer format %u has no flip-model format", sourceFormat);
+            Log::get().note("%s: plain swap chain not resized after the fullscreen switch: its description is unreadable, or "
+                            "Elite's back buffer format %u has no flip-model format", b.host.Tag(), sourceFormat);
         return false;
     }
     if (!force && desc.Width == width && desc.Height == height && desc.Format == format) return true;
     const HRESULT hr = b.plain->ResizeBuffers(0, width, height, format, desc.Flags);
     static unsigned lines = 0;
     if (force || lines++ < 8)   // a fullscreen switch's resize always, since its absence is the black screen
-        Log::get().note("xess-fg: plain swap chain resized to %ux%u format=%u (0x%08X)", width, height, unsigned(format), unsigned(hr));
+        Log::get().note("%s: plain swap chain resized to %ux%u format=%u (0x%08X)", b.host.Tag(), width, height, unsigned(format), unsigned(hr));
     return SUCCEEDED(hr);
 }
 
@@ -546,7 +547,7 @@ void syncPresenter(Bridge& b, bool force) {
     ComPtr<ID3D11Texture2D> back;
     D3D11_TEXTURE2D_DESC source{};
     if (!sourceBuffer(b.hiddenSwap, back, &source)) {
-        if (force) Log::get().note("xess-fg: not resized after the fullscreen switch: Elite's back buffer is unreadable");
+        if (force) Log::get().note("%s: not resized after the fullscreen switch: Elite's back buffer is unreadable", b.host.Tag());
         return;
     }
     back.Reset();
@@ -588,7 +589,7 @@ void fallBack(Bridge& b) {
         ? b.host.Factory()->CreateSwapChainForHwnd(b.d11.Get(), b.real, &desc, nullptr, nullptr, b.plain.GetAddressOf())
         : E_FAIL;
     if (FAILED(hr)) b.plain.Reset();
-    Log::get().note("xess-fg: plain D3D11 swap chain on window %p %ux%u format=%u: 0x%08X%s", static_cast<void*>(b.real),
+    Log::get().note("%s: plain D3D11 swap chain on window %p %ux%u format=%u: 0x%08X%s", b.host.Tag(), static_cast<void*>(b.real),
                     desc.Width, desc.Height, unsigned(desc.Format), unsigned(hr),
                     FAILED(hr) ? "; nothing can reach the window now" : "");
 }
@@ -624,8 +625,8 @@ void threadCheck(Bridge& b, const char* call) {
     const DWORD thread = GetCurrentThreadId();
     if (!b.presentThread || thread == b.presentThread || b.threadNoted) return;
     b.threadNoted = true;
-    Log::get().note("xess-fg: %s came from thread %lu, but Present runs on thread %lu; the bridge's state is not locked",
-                    call, static_cast<unsigned long>(thread), static_cast<unsigned long>(b.presentThread));
+    Log::get().note("%s: %s came from thread %lu, but Present runs on thread %lu; the bridge's state is not locked",
+                    b.host.Tag(), call, static_cast<unsigned long>(thread), static_cast<unsigned long>(b.presentThread));
 }
 
 // DXGI's own Alt+Enter handling can change the presenting swap chain's exclusive fullscreen without a call through
@@ -638,8 +639,8 @@ void refreshFullscreen(Bridge& b) {
     b.presenterFullscreen = fullscreen != FALSE;
     b.host.SetExclusiveFullscreen(b.presenterFullscreen);
     b.host.InvalidateEnableState();
-    Log::get().note("xess-fg: exclusive fullscreen is now %s without a call from Elite (DXGI's Alt+Enter?)",
-                    fullscreen ? "on" : "off");
+    Log::get().note("%s: exclusive fullscreen is now %s without a call from Elite (DXGI's Alt+Enter?)",
+                    b.host.Tag(), fullscreen ? "on" : "off");
     syncPresenter(b, true);
 }
 
@@ -774,17 +775,20 @@ bool tagPresentation(Bridge& b, ID3D12GraphicsCommandList* list) {
     const uint64_t now = GetTickCount64();
     if (!b.hudlessReportMs) b.hudlessReportMs = now;
     if (now - b.hudlessReportMs >= 30000) {
-        Log::get().note("xess-fg: hud-less 30s: from-output-copy=%llu back-buffer=%llu refused=%llu tag-failed=%llu",
+        Log::get().note("%s: hud-less 30s: from-output-copy=%llu back-buffer=%llu refused=%llu tag-failed=%llu",
+                        b.host.Tag(),
                         static_cast<unsigned long long>(b.hudlessFromCopy), static_cast<unsigned long long>(b.hudlessFromBackBuffer),
                         static_cast<unsigned long long>(b.hudlessRefused), static_cast<unsigned long long>(b.hudlessTagFailed));
         b.hudlessFromCopy = b.hudlessFromBackBuffer = b.hudlessRefused = b.hudlessTagFailed = 0;
         {
-            Log::get().note("xess-fg: ui texture 30s: from-layer=%llu empty=%llu copy-failed=%llu tag-failed=%llu",
+            Log::get().note("%s: ui texture 30s: from-layer=%llu empty=%llu copy-failed=%llu tag-failed=%llu",
+                            b.host.Tag(),
                             static_cast<unsigned long long>(b.uiFromLayer), static_cast<unsigned long long>(b.uiCleared),
                             static_cast<unsigned long long>(b.uiFailed), static_cast<unsigned long long>(b.uiTagFailed));
             b.uiFromLayer = b.uiCleared = b.uiFailed = b.uiTagFailed = 0;
             if (b.onFootFrames || b.onFootDraws) {
-                Log::get().note("xess-fg: on-foot hud 30s: frames=%llu draws=%llu replayed=%llu size-mismatch=%llu no-rtv=%llu no-blend=%llu",
+                Log::get().note("%s: on-foot hud 30s: frames=%llu draws=%llu replayed=%llu size-mismatch=%llu no-rtv=%llu no-blend=%llu",
+                                b.host.Tag(),
                                 static_cast<unsigned long long>(b.onFootFrames), static_cast<unsigned long long>(b.onFootDraws),
                                 static_cast<unsigned long long>(b.onFootReplayed), static_cast<unsigned long long>(b.onFootSizeMismatch),
                                 static_cast<unsigned long long>(b.onFootNoRtv), static_cast<unsigned long long>(b.onFootNoBlend));
@@ -875,6 +879,7 @@ void submitToProxy(Bridge& b) {
 #if !EDVR_HAVE_XESS
 
 bool fgD3d11HasFeeder() { return false; }
+const char* fgD3d11LogTag() { return "fg"; }
 bool fgD3d11WantsTemporalInputs() { return false; }
 HWND xessFgBeginCreate(IUnknown*, HWND, UINT*, UINT*, UINT) {
     if (runtimeLaunchProfile() == RuntimeProfile::Flat && wantedByConfig()) {
@@ -912,6 +917,7 @@ void xessFgOnFootHudCount(XessFgOnFootHud, const char*) {}
 #else
 
 bool fgD3d11HasFeeder() { return g_bridge != nullptr; }
+const char* fgD3d11LogTag() { return g_bridge ? g_bridge->host.Tag() : "fg"; }
 
 bool fgD3d11WantsTemporalInputs() {
     const Bridge* b = g_bridge;
@@ -934,7 +940,7 @@ HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* hei
     b->format = proxyFormatFor(format);
     bool ok = true;
     if (b->format == DXGI_FORMAT_UNKNOWN) {
-        std::snprintf(why, sizeof(why), "swap chain format %u is not one XeSS-FG presents (RGBA8, BGRA8, RGB10A2)", format);
+        std::snprintf(why, sizeof(why), "swap chain format %u is not one frame generation presents (RGBA8, BGRA8, RGB10A2)", format);
         ok = false;
     }
     ok = ok && openD3D12(*b, device, temporalEngineFor(mode) == TemporalEngine::Intel, why, sizeof(why));
@@ -951,7 +957,7 @@ HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* hei
         }
     }
     if (!ok) {
-        Log::get().note("xess-fg: not started: %s; the swap chain is made the usual way", why);
+        Log::get().note("%s: not started: %s; the swap chain is made the usual way", b->host.Tag(), why);
         xessFgNoteProblem(why);
         drainQueue(*b);
         delete b;
@@ -961,8 +967,8 @@ HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* hei
     b->width = *width;
     b->height = *height;
     g_bridge = b;
-    Log::get().note("xess-fg: Elite's swap chain goes on hidden window %p; the proxy will own window %p (%ux%u format=%u, "
-                    "GPU maximum %u generated frames)", static_cast<void*>(b->hidden), static_cast<void*>(realWindow),
+    Log::get().note("%s: Elite's swap chain goes on hidden window %p; the proxy will own window %p (%ux%u format=%u, "
+                    "GPU maximum %u generated frames)", b->host.Tag(), static_cast<void*>(b->hidden), static_cast<void*>(realWindow),
                     *width, *height, format, xessFgMaxGeneratedFrames());
     return b->hidden;
 }
@@ -987,15 +993,15 @@ bool xessFgFinishCreate(IDXGISwapChain* hidden, HWND realWindow) {
          b->host.BeginPresentation(why, sizeof(why));
     if (!ok) {
         // The caller releases the hidden swap chain, then calls xessFgAbandon to take the window down after it.
-        Log::get().note("xess-fg: not started: %s; the swap chain is remade on the game window", why);
+        Log::get().note("%s: not started: %s; the swap chain is remade on the game window", b->host.Tag(), why);
         xessFgNoteProblem(why);
         return false;
     }
     b->hiddenSwap = hidden;
     if (b->sharedXessQueue) xessSetInputTagger(&tagInputs, &commitInputs);
     fgHostSetBridged(true);
-    Log::get().note("xess-fg: bridge ready: proxy %ux%u format=%u buffers=%u tearing=%u; Elite's swap chain flags=0x%X%s; "
-                    "XeLL low latency on; GPU maximum %u generated frames; %s D3D12 queue", b->width, b->height,
+    Log::get().note("%s: bridge ready: proxy %ux%u format=%u buffers=%u tearing=%u; Elite's swap chain flags=0x%X%s; "
+                    "XeLL low latency on; GPU maximum %u generated frames; %s D3D12 queue", b->host.Tag(), b->width, b->height,
                     unsigned(b->format), FgHost::kProxyBuffers, b->host.Tearing() ? 1u : 0u, b->hiddenFlags,
                     (b->hiddenFlags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
                         ? " (frame-latency waitable: the hidden swap chain is never presented, so a wait on its object would not end)"
@@ -1007,8 +1013,8 @@ void xessFgAbandon() { teardown(false); }
 
 void xessFgRelease() {
     if (!g_bridge) return;
-    Log::get().note("xess-fg: Elite is making another swap chain on window %p; the bridge lets go of it",
-                    static_cast<void*>(g_bridge->real));
+    Log::get().note("%s: Elite is making another swap chain on window %p; the bridge lets go of it",
+                    g_bridge->host.Tag(), static_cast<void*>(g_bridge->real));
     teardown(true);
 }
 
@@ -1094,17 +1100,27 @@ HRESULT xessFgSetFullscreenState(BOOL fullscreen, IDXGIOutput* target) {
     IDXGISwapChain* shown = b ? presenter(*b) : nullptr;
     if (!shown) return DXGI_ERROR_INVALID_CALL;
     threadCheck(*b, "SetFullscreenState");
+    BOOL currentFullscreen = FALSE;
+    const bool haveCurrent = SUCCEEDED(shown->GetFullscreenState(&currentFullscreen, nullptr));
+    const bool requestedFullscreen = fullscreen != FALSE;
+    const bool needsResize = fgFullscreenTransitionNeedsResize(
+        b->presenterFullscreen, haveCurrent, currentFullscreen != FALSE, requestedFullscreen, target != nullptr);
     const HRESULT hr = shown->SetFullscreenState(fullscreen, target);
+    const bool switched = SUCCEEDED(hr) && hr != DXGI_STATUS_MODE_CHANGE_IN_PROGRESS;
+    const bool noop = switched && !needsResize;
     // DXGI_STATUS_MODE_CHANGE_IN_PROGRESS is a success code for a call that switched nothing; the next Present reads
     // the state back (refreshFullscreen) either way.
-    if (SUCCEEDED(hr) && hr != DXGI_STATUS_MODE_CHANGE_IN_PROGRESS) {
-        b->presenterFullscreen = fullscreen != FALSE;
+    if (switched && needsResize) {
+        b->presenterFullscreen = requestedFullscreen;
         b->host.SetExclusiveFullscreen(b->presenterFullscreen);
         syncPresenter(*b, true);
     }
-    b->host.InvalidateEnableState();   // XeSS-FG needs enabling again after exclusive fullscreen
-    Log::get().note("xess-fg: exclusive fullscreen %s (0x%08X)%s", fullscreen ? "on" : "off", unsigned(hr),
-                    fullscreen && !b->routes.FellBack() && !b->routes.Failed() ? "; XeSS-FG presents without generating frames in exclusive fullscreen" : "");
+    if (!noop) b->host.InvalidateEnableState();   // frame generation needs re-asserting after exclusive fullscreen
+    Log::get().note("%s: exclusive fullscreen %s (0x%08X)%s%s", b->host.Tag(), fullscreen ? "on" : "off", unsigned(hr),
+                    noop ? " (no change)" : "",
+                    fullscreen && !b->routes.FellBack() && !b->routes.Failed()
+                        ? "; frame generation presents without generating frames in exclusive fullscreen"
+                        : "");
     return hr;
 }
 
@@ -1170,7 +1186,7 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
         const HRESULT hr = copyShared(*b, texture.d11.Get(), texture.key.Get(), source);
         static unsigned lines = 0;
         if (hr != S_OK && lines++ < 8)
-            Log::get().note("xess-fg: render input copy refused 0x%08X; presenting the game frame", unsigned(hr));
+            Log::get().note("%s: render input copy refused 0x%08X; presenting the game frame", b->host.Tag(), unsigned(hr));
         return hr == S_OK;
     };
     if (!copy(inputs.motion, frame.motion) || !copy(inputs.depth, frame.depth)) return;
@@ -1202,8 +1218,8 @@ void xessFgNoteHudless(ID3D11Resource* output) {
         ++b->hudlessRefused;
         if (!fits && !b->hudlessRefusalNoted) {
             b->hudlessRefusalNoted = true;
-            Log::get().note("xess-fg: hud-less picture refused: the output is %ux%u format=%u samples=%u, the proxy is %ux%u format=%u",
-                            desc.Width, desc.Height, unsigned(desc.Format), desc.SampleDesc.Count, b->width, b->height, unsigned(b->format));
+            Log::get().note("%s: hud-less picture refused: the output is %ux%u format=%u samples=%u, the proxy is %ux%u format=%u",
+                            b->host.Tag(), desc.Width, desc.Height, unsigned(desc.Format), desc.SampleDesc.Count, b->width, b->height, unsigned(b->format));
         }
         return;
     }
@@ -1261,7 +1277,7 @@ void xessFgOnFootHudCount(XessFgOnFootHud what, const char* pair) {
         ++b->onFootReplayed;
         if (!b->onFootPairNoted && pair) {
             b->onFootPairNoted = true;
-            Log::get().note("xess-fg: on-foot hud: the first replayed draw into the UI texture is %s", pair);
+            Log::get().note("%s: on-foot hud: the first replayed draw into the UI texture is %s", b->host.Tag(), pair);
         }
         break;
     case XessFgOnFootHud::SizeMismatch: ++b->onFootSizeMismatch; break;

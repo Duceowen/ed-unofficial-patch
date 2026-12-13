@@ -103,6 +103,7 @@ using XessFgShipPose = FgHudPose;
 bool xessFgHudFollows(const XessFgShipPose& ship);
 
 bool fgD3d11HasFeeder();
+const char* fgD3d11LogTag();
 
 // The flat resolver keeps offscreen motion only when the feeder can use it.
 bool fgD3d11WantsTemporalInputs();
