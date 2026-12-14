@@ -144,6 +144,9 @@ struct Bridge {
     // Render inputs, counted with the hud-less line: what fgD3d11PublishTemporalInputs did, and whether the backend took the tags.
     uint64_t inputsPublished = 0, inputsNoTextures = 0, inputsSetupFailed = 0, inputsCopyFailed = 0, inputsCameraUnusable = 0;
     uint64_t renderTagsAccepted = 0, renderTagsRefused = 0;
+    uint64_t resolvesSeen = 0, resolvesSkipped = 0;          // fgD3d11NoteResolveForInputs
+    const char* resolveSkipWhy = "";
+    uint64_t publishWrongContext = 0, publishNotWanted = 0, publishNoCamera = 0, publishNativeXess = 0;
     const char* inputsCameraWhy = "";        // fgCameraParameters' refusal on the last unusable camera
     const char* renderTagWhy = "";           // FgHost::LastInputRefusal after the last refused tag
     uint64_t hudlessReportMs = 0;
@@ -837,6 +840,15 @@ bool tagPresentation(Bridge& b, ID3D12GraphicsCommandList* list) {
                         static_cast<unsigned long long>(b.hudlessRefused), static_cast<unsigned long long>(b.hudlessTagFailed));
         b.hudlessFromCopy = b.hudlessFromBackBuffer = b.hudlessRefused = b.hudlessTagFailed = 0;
         b.hudHold = b.hudFollow = 0;
+        Log::get().note("%s: render inputs 30s: resolves=%llu skipped=%llu (last: %s); publish calls dropped: wrong-context=%llu "
+                        "not-wanted=%llu no-camera=%llu native-xess=%llu",
+                        b.host.Tag(),
+                        static_cast<unsigned long long>(b.resolvesSeen), static_cast<unsigned long long>(b.resolvesSkipped),
+                        b.resolveSkipWhy[0] ? b.resolveSkipWhy : "none",
+                        static_cast<unsigned long long>(b.publishWrongContext), static_cast<unsigned long long>(b.publishNotWanted),
+                        static_cast<unsigned long long>(b.publishNoCamera), static_cast<unsigned long long>(b.publishNativeXess));
+        b.resolvesSeen = b.resolvesSkipped = b.publishWrongContext = b.publishNotWanted = b.publishNoCamera = b.publishNativeXess = 0;
+        b.resolveSkipWhy = "";
         Log::get().note("%s: render inputs 30s: published=%llu camera-unusable=%llu (last: %s) no-textures=%llu setup-failed=%llu "
                         "copy-failed=%llu; tags accepted=%llu refused=%llu (last: %s)",
                         b.host.Tag(),
@@ -958,6 +970,7 @@ FgSessionBackend fgD3d11SessionBackend() { return g_sessionBackend.load(std::mem
 bool fgD3d11HasFeeder() { return false; }
 const char* fgD3d11LogTag() { return "fg"; }
 bool fgD3d11WantsTemporalInputs() { return false; }
+void fgD3d11NoteResolveForInputs(const char*) {}
 HWND xessFgBeginCreate(IUnknown*, HWND, UINT*, UINT*, UINT) {
     if (runtimeLaunchProfile() == RuntimeProfile::Flat &&
         configuredFrameGeneration(Config::get()).choice != FgChoice::Off) {
@@ -1003,6 +1016,16 @@ bool fgD3d11WantsTemporalInputs() {
            settings().temporal &&
            frameGenerationSessionLifecycle(runtimeFlatProfile(), settings().request, b->choice) ==
                FgSessionLifecycle::Active;
+}
+
+void fgD3d11NoteResolveForInputs(const char* skipped) {
+    Bridge* b = g_bridge;
+    if (!b) return;
+    ++b->resolvesSeen;
+    if (skipped) {
+        ++b->resolvesSkipped;
+        b->resolveSkipWhy = skipped;
+    }
 }
 
 HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* height, UINT format) {
@@ -1305,11 +1328,15 @@ void xessFgNoteCamera(const float rows[4][4], float frameMs) {
 
 void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11TemporalInputs& frame) {
     Bridge* b = g_bridge;
-    if (!b || ctx != b->context.Get() || !fgD3d11WantsTemporalInputs() || !frame.camera) return;
+    if (!b) return;
+    if (ctx != b->context.Get()) { ++b->publishWrongContext; return; }
+    if (!fgD3d11WantsTemporalInputs()) { ++b->publishNotWanted; return; }
+    if (!frame.camera) { ++b->publishNoCamera; return; }
     const uint32_t id = b->host.FrameId();
     b->sources.temporalId = b->nativeInputsId = 0;
     if (frame.xessSr && b->sharedXessQueue && b->nativeCandidateId == id) {
         b->nativeInputsId = id;
+        ++b->publishNativeXess;
         return;
     }
     float rows[6][4];
