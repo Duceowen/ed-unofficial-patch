@@ -11,6 +11,7 @@
 #include "dlss_fg_backend.h"
 #include "fg_host.h"
 #include "fg_camera_parameters.h"
+#include "fg_com_identity.h"
 #include "fsr_fg_backend.h"
 #include "fidelityfx_runtime.h"
 #include "load_proc.h"
@@ -516,6 +517,7 @@ int main(int argc, char** argv) {
     testHudFollowByBackend();
     testDlssFailOpen();
     testFsrCamera();
+    testRuntimeObjectBehindWrapper();
     testFsrFailOpen();
 #if EDVR_HAVE_FSR4
     testFsrRuntimeBoundary();
