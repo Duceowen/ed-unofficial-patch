@@ -147,6 +147,7 @@ struct Bridge {
     uint64_t resolvesSeen = 0, resolvesSkipped = 0;          // fgD3d11NoteResolveForInputs
     const char* resolveSkipWhy = "";
     uint64_t publishWrongContext = 0, publishNotWanted = 0, publishNoCamera = 0, publishNativeXess = 0;
+    uint64_t publishWrongContextTotal = 0;   // never reset: the context mismatch is described once a session
     const char* inputsCameraWhy = "";        // fgCameraParameters' refusal on the last unusable camera
     const char* renderTagWhy = "";           // FgHost::LastInputRefusal after the last refused tag
     uint64_t hudlessReportMs = 0;
@@ -201,6 +202,48 @@ struct Bridge {
 // Render-thread owner. A static destructor would release graphics objects
 // under the loader lock during process exit.
 Bridge* g_bridge = nullptr;
+
+// The module that owns a COM object's vtable: names who implements it (Windows' d3d11.dll, or a wrapper in a chained DLL).
+void vtableOwner(IUnknown* object, char* out, size_t outSize) {
+    std::snprintf(out, outSize, "none");
+    if (!object) return;
+    HMODULE module = nullptr;
+    const void* vtable = *reinterpret_cast<void* const*>(object);
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<const char*>(vtable), &module) || !module) {
+        std::snprintf(out, outSize, "no module (%p)", vtable);
+        return;
+    }
+    char path[MAX_PATH] = {};
+    GetModuleFileNameA(module, path, MAX_PATH);
+    const char* name = std::strrchr(path, '\\');
+    std::snprintf(out, outSize, "%s", name ? name + 1 : path);
+}
+
+// One line for the first publication from a context other than the bridge's: both contexts, their COM identities, their
+// devices, and which module implements each, so a wrapper in the chain shows by name.
+void describeContextMismatch(Bridge& b, ID3D11DeviceContext* ctx) {
+    ComPtr<IUnknown> ctxId, bridgeId;
+    if (ctx) ctx->QueryInterface(IID_PPV_ARGS(ctxId.GetAddressOf()));
+    if (b.context) b.context->QueryInterface(IID_PPV_ARGS(bridgeId.GetAddressOf()));
+    ComPtr<ID3D11Device> ctxDevice;
+    if (ctx) ctx->GetDevice(ctxDevice.GetAddressOf());
+    ComPtr<ID3D11DeviceContext> ctxDeviceImmediate;
+    if (ctxDevice) ctxDevice->GetImmediateContext(ctxDeviceImmediate.GetAddressOf());
+    char ctxOwner[MAX_PATH], bridgeOwner[MAX_PATH], ctxDevOwner[MAX_PATH], bridgeDevOwner[MAX_PATH];
+    vtableOwner(ctx, ctxOwner, sizeof(ctxOwner));
+    vtableOwner(b.context.Get(), bridgeOwner, sizeof(bridgeOwner));
+    vtableOwner(ctxDevice.Get(), ctxDevOwner, sizeof(ctxDevOwner));
+    vtableOwner(b.d11.Get(), bridgeDevOwner, sizeof(bridgeDevOwner));
+    Log::get().note("%s: render inputs come from another context: resolve context %p (identity %p, vtable in %s, device %p in %s, "
+                    "its immediate context %p); bridge context %p (identity %p, vtable in %s, device %p in %s); same identity=%d "
+                    "same device=%d",
+                    b.host.Tag(), static_cast<void*>(ctx), static_cast<void*>(ctxId.Get()), ctxOwner,
+                    static_cast<void*>(ctxDevice.Get()), ctxDevOwner, static_cast<void*>(ctxDeviceImmediate.Get()),
+                    static_cast<void*>(b.context.Get()), static_cast<void*>(bridgeId.Get()), bridgeOwner,
+                    static_cast<void*>(b.d11.Get()), bridgeDevOwner, ctxId && ctxId == bridgeId ? 1 : 0,
+                    ctxDevice && ctxDevice.Get() == b.d11.Get() ? 1 : 0);
+}
 bool g_vendorSessionFailed = false;
 
 IDXGISwapChain* presenter(const Bridge& b) {
@@ -1329,7 +1372,11 @@ void xessFgNoteCamera(const float rows[4][4], float frameMs) {
 void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11TemporalInputs& frame) {
     Bridge* b = g_bridge;
     if (!b) return;
-    if (ctx != b->context.Get()) { ++b->publishWrongContext; return; }
+    if (ctx != b->context.Get()) {
+        if (b->publishWrongContextTotal++ == 0) describeContextMismatch(*b, ctx);
+        ++b->publishWrongContext;
+        return;
+    }
     if (!fgD3d11WantsTemporalInputs()) { ++b->publishNotWanted; return; }
     if (!frame.camera) { ++b->publishNoCamera; return; }
     const uint32_t id = b->host.FrameId();
