@@ -93,6 +93,18 @@ void testRuntimeObjectBehindWrapper() {
     check(fgRuntimeObject<IFgFakeContext>(nullptr) == nullptr, "null yields null");
 }
 
+// Frame generation's frame time comes from the high-resolution counter, not the 15.6 ms tick clock that reads 0 ms on
+// about one frame in three at 90 fps (the flight of 2026-12-13: 712 of 2516 tags refused as frame-time).
+void testFrameTimeFromCounter() {
+    const int64_t hz = 10000000;   // a 10 MHz counter, as Windows reports on most machines
+    check(std::fabs(fgFrameTimeMs(1000000 + 111111, 1000000, hz, 0.f) - 11.1111f) < 1.e-3f,
+          "an 11.1 ms frame whose tick-clock delta read 0 ms times at 11.1 ms");
+    check(fgFrameTimeMs(1000000, 0, hz, 0.f) == 16.667f, "the first publication, with no tick delta either, times at 16.667 ms");
+    check(fgFrameTimeMs(1000000, 0, hz, 15.f) == 15.f, "the first publication takes a positive tick delta");
+    check(fgFrameTimeMs(1000000, 1000000, hz, 0.f) > 0.f, "a counter that did not advance still gives a positive frame time");
+    check(fgFrameTimeMs(1000000 + 3 * hz, 1000000, hz, 16.f) == 16.f, "a gap over a second (a pause, a load) takes the fallback");
+}
+
 // Refused render-input tags say why: the host's own checks first, then the backend's.
 void testRenderInputRefusalNames() {
     auto fsr = makeFsrFgBackend();

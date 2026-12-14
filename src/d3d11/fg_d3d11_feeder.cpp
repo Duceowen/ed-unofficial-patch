@@ -36,6 +36,7 @@
 #include "fg_host.h"
 #include "fg_camera_parameters.h"
 #include "fg_com_identity.h"
+#include "fg_frame_time.h"
 #include "fg_backend_factory.h"
 #include "fg_d3d11_handoff.h"
 #include "flat_compute_readback.h"
@@ -149,6 +150,7 @@ struct Bridge {
     const char* resolveSkipWhy = "";
     uint64_t publishWrongContext = 0, publishNotWanted = 0, publishNoCamera = 0, publishNativeXess = 0;
     uint64_t publishWrongContextTotal = 0;   // never reset: the context mismatch is described once a session
+    int64_t lastPublishTicks = 0;            // QueryPerformanceCounter at the last camera note (fgFrameTimeMs)
     const char* inputsCameraWhy = "";        // fgCameraParameters' refusal on the last unusable camera
     const char* renderTagWhy = "";           // FgHost::LastInputRefusal after the last refused tag
     uint64_t hudlessReportMs = 0;
@@ -1410,7 +1412,11 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
     std::memcpy(rows, frame.camera, sizeof(rows));
     FgCamera camera;
     std::memcpy(camera.rows, rows, sizeof(camera.rows));
-    camera.frameMs = frame.frameMs;
+    LARGE_INTEGER ticks{}, frequency{};
+    QueryPerformanceCounter(&ticks);
+    QueryPerformanceFrequency(&frequency);
+    camera.frameMs = fgFrameTimeMs(ticks.QuadPart, b->lastPublishTicks, frequency.QuadPart, frame.frameMs);
+    b->lastPublishTicks = ticks.QuadPart;
     camera.valid = true;
     const char* cameraWhy = "";
     camera.parameters = fgCameraParameters(rows, &cameraWhy);

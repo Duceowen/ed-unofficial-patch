@@ -53,6 +53,8 @@ MUTATIONS = (
      "const bool forceHold = pose.onFoot;", "cannot carry FOLLOW holds the HUD", False),
     ("com-unwrap", "src/d3d11/fg_com_identity.h", "    return inner;\n}",
      "    inner->Release();\n    object->AddRef();\n    return object;\n}", "forwards its identity yields the runtime", False),
+    ("frame-time-counter", "src/d3d11/fg_frame_time.h", "    return static_cast<float>(ms);",
+     "    return std::isfinite(fallback) ? fallback : 0.f;", "tick-clock delta read 0 ms times at 11.1 ms", False),
     ("hud-source", BACKEND, "if (hudless) config.HUDLessColor", "if (false) config.HUDLessColor",
      "HOLD/FOLLOW and on-foot+menus", True),
     ("camera-receipt", BACKEND, "prepare.viewSpaceToMetersFactor = camera.viewSpaceToMeters;",
