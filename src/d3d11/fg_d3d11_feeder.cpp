@@ -36,6 +36,7 @@
 #include "fg_host.h"
 #include "fg_camera_parameters.h"
 #include "fg_com_identity.h"
+#include "fg_frame_time.h"
 #include "fg_backend_factory.h"
 #include "fg_d3d11_handoff.h"
 #include "flat_compute_readback.h"
@@ -142,6 +143,7 @@ struct Bridge {
     ComPtr<ID3D12Resource> hudless12;
     uint64_t hudlessFromCopy = 0, hudlessFromBackBuffer = 0, hudlessRefused = 0, hudlessTagFailed = 0;
     uint64_t hudHold = 0, hudFollow = 0;   // of hudlessFromCopy: the cockpit HUD left out (HOLD) or in (FOLLOW, fg_hud_motion.h)
+    int64_t lastPublishTicks = 0;            // QueryPerformanceCounter at the last camera note (fgFrameTimeMs)
     uint64_t hudlessReportMs = 0;
     bool hudlessRefusalNoted = false;
     // The UI texture (mode BACKBUFFER_HUDLESS_UITEXTURE): what the HUD-less picture lacks, with its alpha, for XeSS-FG to lay over.
@@ -1330,7 +1332,11 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
     std::memcpy(rows, frame.camera, sizeof(rows));
     FgCamera camera;
     std::memcpy(camera.rows, rows, sizeof(camera.rows));
-    camera.frameMs = frame.frameMs;
+    LARGE_INTEGER ticks{}, frequency{};
+    QueryPerformanceCounter(&ticks);
+    QueryPerformanceFrequency(&frequency);
+    camera.frameMs = fgFrameTimeMs(ticks.QuadPart, b->lastPublishTicks, frequency.QuadPart, frame.frameMs);
+    b->lastPublishTicks = ticks.QuadPart;
     camera.valid = true;
     camera.parameters = fgCameraParameters(rows);
     b->host.NoteCamera(camera);
