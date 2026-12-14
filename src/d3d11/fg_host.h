@@ -35,6 +35,8 @@ public:
     uint32_t FrameId() const;
     bool HudlessMode() const;
     bool HudCanFollow() const;
+    // Why the last TagRenderInputs refused (the host's own check or the backend's), "" once one was accepted.
+    const char* LastInputRefusal() const;
     HRESULT Resize(uint32_t width, uint32_t height, DXGI_FORMAT);
     void SetExclusiveFullscreen(bool fullscreen);
     void InvalidateEnableState();

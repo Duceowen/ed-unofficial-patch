@@ -141,6 +141,11 @@ struct Bridge {
     ComPtr<ID3D12Resource> hudless12;
     uint64_t hudlessFromCopy = 0, hudlessFromBackBuffer = 0, hudlessRefused = 0, hudlessTagFailed = 0;
     uint64_t hudHold = 0, hudFollow = 0;   // of hudlessFromCopy: the cockpit HUD left out (HOLD) or in (FOLLOW, fg_hud_motion.h)
+    // Render inputs, counted with the hud-less line: what fgD3d11PublishTemporalInputs did, and whether the backend took the tags.
+    uint64_t inputsPublished = 0, inputsNoTextures = 0, inputsSetupFailed = 0, inputsCopyFailed = 0, inputsCameraUnusable = 0;
+    uint64_t renderTagsAccepted = 0, renderTagsRefused = 0;
+    const char* inputsCameraWhy = "";        // fgCameraParameters' refusal on the last unusable camera
+    const char* renderTagWhy = "";           // FgHost::LastInputRefusal after the last refused tag
     uint64_t hudlessReportMs = 0;
     bool hudlessRefusalNoted = false;
     // The UI texture (mode BACKBUFFER_HUDLESS_UITEXTURE): what the HUD-less picture lacks, with its alpha, for XeSS-FG to lay over.
@@ -832,6 +837,18 @@ bool tagPresentation(Bridge& b, ID3D12GraphicsCommandList* list) {
                         static_cast<unsigned long long>(b.hudlessRefused), static_cast<unsigned long long>(b.hudlessTagFailed));
         b.hudlessFromCopy = b.hudlessFromBackBuffer = b.hudlessRefused = b.hudlessTagFailed = 0;
         b.hudHold = b.hudFollow = 0;
+        Log::get().note("%s: render inputs 30s: published=%llu camera-unusable=%llu (last: %s) no-textures=%llu setup-failed=%llu "
+                        "copy-failed=%llu; tags accepted=%llu refused=%llu (last: %s)",
+                        b.host.Tag(),
+                        static_cast<unsigned long long>(b.inputsPublished), static_cast<unsigned long long>(b.inputsCameraUnusable),
+                        b.inputsCameraWhy[0] ? b.inputsCameraWhy : "none",
+                        static_cast<unsigned long long>(b.inputsNoTextures), static_cast<unsigned long long>(b.inputsSetupFailed),
+                        static_cast<unsigned long long>(b.inputsCopyFailed),
+                        static_cast<unsigned long long>(b.renderTagsAccepted), static_cast<unsigned long long>(b.renderTagsRefused),
+                        b.renderTagWhy[0] ? b.renderTagWhy : "none");
+        b.inputsPublished = b.inputsNoTextures = b.inputsSetupFailed = b.inputsCopyFailed = b.inputsCameraUnusable = 0;
+        b.renderTagsAccepted = b.renderTagsRefused = 0;
+        b.inputsCameraWhy = b.renderTagWhy = "";
         {
             Log::get().note("%s: ui texture 30s: from-layer=%llu empty=%llu copy-failed=%llu tag-failed=%llu",
                             b.host.Tag(),
@@ -901,6 +918,12 @@ void submitToProxy(Bridge& b) {
             render.jitter = shared.jitter;
             render.reset.history = shared.reset;
             renderAccepted = b.host.TagRenderInputs(render);
+            if (renderAccepted) {
+                ++b.renderTagsAccepted;
+            } else {
+                ++b.renderTagsRefused;
+                b.renderTagWhy = b.host.LastInputRefusal();
+            }
         }
         tagsAccepted = tagPresentation(b, slot.list.Get());
         hr = slot.list->Close();
@@ -1295,11 +1318,19 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
     std::memcpy(camera.rows, rows, sizeof(camera.rows));
     camera.frameMs = frame.frameMs;
     camera.valid = true;
-    camera.parameters = fgCameraParameters(rows);
+    const char* cameraWhy = "";
+    camera.parameters = fgCameraParameters(rows, &cameraWhy);
+    if (!camera.parameters.valid) {
+        ++b->inputsCameraUnusable;
+        b->inputsCameraWhy = cameraWhy;
+    }
     b->host.NoteCamera(camera);
-    if (!frame.width || !frame.height || !frame.motion || !frame.depth) return;
+    if (!frame.width || !frame.height || !frame.motion || !frame.depth) { ++b->inputsNoTextures; return; }
     FlatComputeInternalScope internal;
-    if (!makeRenderInputs(*b, frame.width, frame.height) || FAILED(waitForSharedWrites(*b))) return;
+    if (!makeRenderInputs(*b, frame.width, frame.height) || FAILED(waitForSharedWrites(*b))) {
+        ++b->inputsSetupFailed;
+        return;
+    }
     auto& inputs = b->renderInputs;
     const auto copy = [&](SharedRenderTexture& texture, ID3D11Texture2D* source) {
         const HRESULT hr = copyShared(*b, texture.d11.Get(), texture.key.Get(), source);
@@ -1308,10 +1339,11 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
             Log::get().note("%s: render input copy refused 0x%08X; presenting the game frame", b->host.Tag(), unsigned(hr));
         return hr == S_OK;
     };
-    if (!copy(inputs.motion, frame.motion) || !copy(inputs.depth, frame.depth)) return;
+    if (!copy(inputs.motion, frame.motion) || !copy(inputs.depth, frame.depth)) { ++b->inputsCopyFailed; return; }
     inputs.jitter = {frame.jitterX, frame.jitterY};
     inputs.reset = frame.reset || b->copiedHistory.NeedsReset(id);
     b->sources.temporalId = id;
+    ++b->inputsPublished;
 }
 
 bool xessFgHudFollows(const XessFgShipPose& ship) {

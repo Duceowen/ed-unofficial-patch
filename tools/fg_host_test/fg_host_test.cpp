@@ -516,6 +516,8 @@ int main(int argc, char** argv) {
     testHudFollowByBackend();
     testDlssFailOpen();
     testFsrCamera();
+    testFsrCameraRefusalNames();
+    testRenderInputRefusalNames();
     testFsrFailOpen();
 #if EDVR_HAVE_FSR4
     testFsrRuntimeBoundary();

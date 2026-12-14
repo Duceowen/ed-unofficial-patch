@@ -22,6 +22,40 @@ void testFsrCamera() {
     check(!fgCameraParameters(rows).valid, "a non-finite world position refuses AMD camera metadata");
 }
 
+// Each refusal names its check for the render-inputs log line; an accepted camera says "ok".
+void testFsrCameraRefusalNames() {
+    float rows[6][4] = {{2, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 1},
+                         {0, 0, .25f, 0}, {0, 0, 1, 0}, {12, -3, 40, 0}};
+    const char* why = nullptr;
+    check(fgCameraParameters(rows, &why).valid && why && std::strcmp(why, "ok") == 0, "an accepted camera names ok");
+    rows[0][2] = .1f;
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "finite-depth-projection") == 0,
+          "a finite-far camera names finite-depth-projection");
+    rows[0][2] = 0;
+    rows[2][0] = .125f;
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "off-centre") == 0, "an off-centre camera names off-centre");
+    rows[2][0] = 0;
+    rows[4][2] = -1;
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "skewed-or-direction-mismatch") == 0,
+          "a direction receipt mismatch names skewed-or-direction-mismatch");
+    rows[4][2] = 1;
+    rows[5][0] = std::numeric_limits<float>::quiet_NaN();
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "non-finite-row") == 0,
+          "a non-finite row names non-finite-row");
+}
+
+// Refused render-input tags say why: the host's own checks first, then the backend's.
+void testRenderInputRefusalNames() {
+    auto fsr = makeFsrFgBackend();
+    check(!fsr->TagRenderInputs({}) && fsr->LastInputRefusal() && fsr->LastInputRefusal()[0],
+          "an FSR backend that refuses render inputs names a reason");
+    unsigned shutdowns = 0, attempts = 0;
+    FgHost host(std::make_unique<Backend>(shutdowns, attempts, false), "fg-host-test", "");
+    check(std::strcmp(host.LastInputRefusal(), "") == 0, "a host with no tags yet names no refusal");
+    check(!host.TagRenderInputs({}) && std::strcmp(host.LastInputRefusal(), "no-presenter") == 0,
+          "a host without a presenter names no-presenter");
+}
+
 void testFsrFailOpen() {
     char why[200]{};
     auto backend = makeFsrFgBackend();

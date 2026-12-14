@@ -94,6 +94,8 @@ public:
     virtual bool HudCanFollow() const = 0;
 
     virtual bool TagRenderInputs(const FgRenderInputs&) = 0;
+    // Why the last TagRenderInputs refused, as a static string for the log; "" when it accepted or the backend does not say.
+    virtual const char* LastInputRefusal() const { return ""; }
     virtual FgPresentationTags TagPresentation(const FgPresentationInputs&) = 0;
     virtual void StartFrame(uint32_t frameId) = 0;
     virtual void EndRenderSubmit(uint32_t frameId) = 0;
