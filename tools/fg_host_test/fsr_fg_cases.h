@@ -22,6 +22,28 @@ void testFsrCamera() {
     check(!fgCameraParameters(rows).valid, "a non-finite world position refuses AMD camera metadata");
 }
 
+// Each refusal names its check for the render-inputs log line; an accepted camera says "ok".
+void testFsrCameraRefusalNames() {
+    float rows[6][4] = {{2, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 1},
+                         {0, 0, .25f, 0}, {0, 0, 1, 0}, {12, -3, 40, 0}};
+    const char* why = nullptr;
+    check(fgCameraParameters(rows, &why).valid && why && std::strcmp(why, "ok") == 0, "an accepted camera names ok");
+    rows[0][2] = .1f;
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "finite-depth-projection") == 0,
+          "a finite-far camera names finite-depth-projection");
+    rows[0][2] = 0;
+    rows[2][0] = .125f;
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "off-centre") == 0, "an off-centre camera names off-centre");
+    rows[2][0] = 0;
+    rows[4][2] = -1;
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "skewed-or-direction-mismatch") == 0,
+          "a direction receipt mismatch names skewed-or-direction-mismatch");
+    rows[4][2] = 1;
+    rows[5][0] = std::numeric_limits<float>::quiet_NaN();
+    check(!fgCameraParameters(rows, &why).valid && std::strcmp(why, "non-finite-row") == 0,
+          "a non-finite row names non-finite-row");
+}
+
 // fgRuntimeObject on fake COM objects: a 3DMigoto-style wrapper forwards QueryInterface(IUnknown) to the object it wraps.
 struct __declspec(uuid("6b1f53ef-27bc-4789-8f4a-edc0de000001")) IFgFakeContext : IUnknown {};
 struct FgFakeObject : IFgFakeContext {
@@ -81,6 +103,18 @@ void testFrameTimeFromCounter() {
     check(fgFrameTimeMs(1000000, 0, hz, 15.f) == 15.f, "the first publication takes a positive tick delta");
     check(fgFrameTimeMs(1000000, 1000000, hz, 0.f) > 0.f, "a counter that did not advance still gives a positive frame time");
     check(fgFrameTimeMs(1000000 + 3 * hz, 1000000, hz, 16.f) == 16.f, "a gap over a second (a pause, a load) takes the fallback");
+}
+
+// Refused render-input tags say why: the host's own checks first, then the backend's.
+void testRenderInputRefusalNames() {
+    auto fsr = makeFsrFgBackend();
+    check(!fsr->TagRenderInputs({}) && fsr->LastInputRefusal() && fsr->LastInputRefusal()[0],
+          "an FSR backend that refuses render inputs names a reason");
+    unsigned shutdowns = 0, attempts = 0;
+    FgHost host(std::make_unique<Backend>(shutdowns, attempts, false), "fg-host-test", "");
+    check(std::strcmp(host.LastInputRefusal(), "") == 0, "a host with no tags yet names no refusal");
+    check(!host.TagRenderInputs({}) && std::strcmp(host.LastInputRefusal(), "no-presenter") == 0,
+          "a host without a presenter names no-presenter");
 }
 
 void testFsrFailOpen() {

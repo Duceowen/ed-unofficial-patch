@@ -518,6 +518,8 @@ int main(int argc, char** argv) {
     testHudFollowByBackend();
     testDlssFailOpen();
     testFsrCamera();
+    testFsrCameraRefusalNames();
+    testRenderInputRefusalNames();
     testRuntimeObjectBehindWrapper();
     testFrameTimeFromCounter();
     testFsrFailOpen();

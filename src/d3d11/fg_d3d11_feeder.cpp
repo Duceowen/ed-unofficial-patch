@@ -143,7 +143,16 @@ struct Bridge {
     ComPtr<ID3D12Resource> hudless12;
     uint64_t hudlessFromCopy = 0, hudlessFromBackBuffer = 0, hudlessRefused = 0, hudlessTagFailed = 0;
     uint64_t hudHold = 0, hudFollow = 0;   // of hudlessFromCopy: the cockpit HUD left out (HOLD) or in (FOLLOW, fg_hud_motion.h)
+    // Render inputs, counted with the hud-less line: what fgD3d11PublishTemporalInputs did, and whether the backend took the tags.
+    uint64_t inputsPublished = 0, inputsNoTextures = 0, inputsSetupFailed = 0, inputsCopyFailed = 0, inputsCameraUnusable = 0;
+    uint64_t renderTagsAccepted = 0, renderTagsRefused = 0;
+    uint64_t resolvesSeen = 0, resolvesSkipped = 0;          // fgD3d11NoteResolveForInputs
+    const char* resolveSkipWhy = "";
+    uint64_t publishWrongContext = 0, publishNotWanted = 0, publishNoCamera = 0, publishNativeXess = 0;
+    uint64_t publishWrongContextTotal = 0;   // never reset: the context mismatch is described once a session
     int64_t lastPublishTicks = 0;            // QueryPerformanceCounter at the last camera note (fgFrameTimeMs)
+    const char* inputsCameraWhy = "";        // fgCameraParameters' refusal on the last unusable camera
+    const char* renderTagWhy = "";           // FgHost::LastInputRefusal after the last refused tag
     uint64_t hudlessReportMs = 0;
     bool hudlessRefusalNoted = false;
     // The UI texture (mode BACKBUFFER_HUDLESS_UITEXTURE): what the HUD-less picture lacks, with its alpha, for XeSS-FG to lay over.
@@ -212,6 +221,31 @@ void vtableOwner(IUnknown* object, char* out, size_t outSize) {
     GetModuleFileNameA(module, path, MAX_PATH);
     const char* name = std::strrchr(path, '\\');
     std::snprintf(out, outSize, "%s", name ? name + 1 : path);
+}
+
+// One line for the first publication from a context other than the bridge's: both contexts, their COM identities, their
+// devices, and which module implements each, so a wrapper in the chain shows by name.
+void describeContextMismatch(Bridge& b, ID3D11DeviceContext* ctx) {
+    ComPtr<IUnknown> ctxId, bridgeId;
+    if (ctx) ctx->QueryInterface(IID_PPV_ARGS(ctxId.GetAddressOf()));
+    if (b.context) b.context->QueryInterface(IID_PPV_ARGS(bridgeId.GetAddressOf()));
+    ComPtr<ID3D11Device> ctxDevice;
+    if (ctx) ctx->GetDevice(ctxDevice.GetAddressOf());
+    ComPtr<ID3D11DeviceContext> ctxDeviceImmediate;
+    if (ctxDevice) ctxDevice->GetImmediateContext(ctxDeviceImmediate.GetAddressOf());
+    char ctxOwner[MAX_PATH], bridgeOwner[MAX_PATH], ctxDevOwner[MAX_PATH], bridgeDevOwner[MAX_PATH];
+    vtableOwner(ctx, ctxOwner, sizeof(ctxOwner));
+    vtableOwner(b.context.Get(), bridgeOwner, sizeof(bridgeOwner));
+    vtableOwner(ctxDevice.Get(), ctxDevOwner, sizeof(ctxDevOwner));
+    vtableOwner(b.d11.Get(), bridgeDevOwner, sizeof(bridgeDevOwner));
+    Log::get().note("%s: render inputs come from another context: resolve context %p (identity %p, vtable in %s, device %p in %s, "
+                    "its immediate context %p); bridge context %p (identity %p, vtable in %s, device %p in %s); same identity=%d "
+                    "same device=%d",
+                    b.host.Tag(), static_cast<void*>(ctx), static_cast<void*>(ctxId.Get()), ctxOwner,
+                    static_cast<void*>(ctxDevice.Get()), ctxDevOwner, static_cast<void*>(ctxDeviceImmediate.Get()),
+                    static_cast<void*>(b.context.Get()), static_cast<void*>(bridgeId.Get()), bridgeOwner,
+                    static_cast<void*>(b.d11.Get()), bridgeDevOwner, ctxId && ctxId == bridgeId ? 1 : 0,
+                    ctxDevice && ctxDevice.Get() == b.d11.Get() ? 1 : 0);
 }
 bool g_vendorSessionFailed = false;
 
@@ -871,6 +905,27 @@ bool tagPresentation(Bridge& b, ID3D12GraphicsCommandList* list) {
                         static_cast<unsigned long long>(b.hudlessRefused), static_cast<unsigned long long>(b.hudlessTagFailed));
         b.hudlessFromCopy = b.hudlessFromBackBuffer = b.hudlessRefused = b.hudlessTagFailed = 0;
         b.hudHold = b.hudFollow = 0;
+        Log::get().note("%s: render inputs 30s: resolves=%llu skipped=%llu (last: %s); publish calls dropped: wrong-context=%llu "
+                        "not-wanted=%llu no-camera=%llu native-xess=%llu",
+                        b.host.Tag(),
+                        static_cast<unsigned long long>(b.resolvesSeen), static_cast<unsigned long long>(b.resolvesSkipped),
+                        b.resolveSkipWhy[0] ? b.resolveSkipWhy : "none",
+                        static_cast<unsigned long long>(b.publishWrongContext), static_cast<unsigned long long>(b.publishNotWanted),
+                        static_cast<unsigned long long>(b.publishNoCamera), static_cast<unsigned long long>(b.publishNativeXess));
+        b.resolvesSeen = b.resolvesSkipped = b.publishWrongContext = b.publishNotWanted = b.publishNoCamera = b.publishNativeXess = 0;
+        b.resolveSkipWhy = "";
+        Log::get().note("%s: render inputs 30s: published=%llu camera-unusable=%llu (last: %s) no-textures=%llu setup-failed=%llu "
+                        "copy-failed=%llu; tags accepted=%llu refused=%llu (last: %s)",
+                        b.host.Tag(),
+                        static_cast<unsigned long long>(b.inputsPublished), static_cast<unsigned long long>(b.inputsCameraUnusable),
+                        b.inputsCameraWhy[0] ? b.inputsCameraWhy : "none",
+                        static_cast<unsigned long long>(b.inputsNoTextures), static_cast<unsigned long long>(b.inputsSetupFailed),
+                        static_cast<unsigned long long>(b.inputsCopyFailed),
+                        static_cast<unsigned long long>(b.renderTagsAccepted), static_cast<unsigned long long>(b.renderTagsRefused),
+                        b.renderTagWhy[0] ? b.renderTagWhy : "none");
+        b.inputsPublished = b.inputsNoTextures = b.inputsSetupFailed = b.inputsCopyFailed = b.inputsCameraUnusable = 0;
+        b.renderTagsAccepted = b.renderTagsRefused = 0;
+        b.inputsCameraWhy = b.renderTagWhy = "";
         {
             Log::get().note("%s: ui texture 30s: from-layer=%llu empty=%llu copy-failed=%llu tag-failed=%llu",
                             b.host.Tag(),
@@ -940,6 +995,12 @@ void submitToProxy(Bridge& b) {
             render.jitter = shared.jitter;
             render.reset.history = shared.reset;
             renderAccepted = b.host.TagRenderInputs(render);
+            if (renderAccepted) {
+                ++b.renderTagsAccepted;
+            } else {
+                ++b.renderTagsRefused;
+                b.renderTagWhy = b.host.LastInputRefusal();
+            }
         }
         tagsAccepted = tagPresentation(b, slot.list.Get());
         hr = slot.list->Close();
@@ -974,6 +1035,7 @@ FgSessionBackend fgD3d11SessionBackend() { return g_sessionBackend.load(std::mem
 bool fgD3d11HasFeeder() { return false; }
 const char* fgD3d11LogTag() { return "fg"; }
 bool fgD3d11WantsTemporalInputs() { return false; }
+void fgD3d11NoteResolveForInputs(const char*) {}
 HWND xessFgBeginCreate(IUnknown*, HWND, UINT*, UINT*, UINT) {
     if (runtimeLaunchProfile() == RuntimeProfile::Flat &&
         configuredFrameGeneration(Config::get()).choice != FgChoice::Off) {
@@ -1019,6 +1081,16 @@ bool fgD3d11WantsTemporalInputs() {
            settings().temporal &&
            frameGenerationSessionLifecycle(runtimeFlatProfile(), settings().request, b->choice) ==
                FgSessionLifecycle::Active;
+}
+
+void fgD3d11NoteResolveForInputs(const char* skipped) {
+    Bridge* b = g_bridge;
+    if (!b) return;
+    ++b->resolvesSeen;
+    if (skipped) {
+        ++b->resolvesSkipped;
+        b->resolveSkipWhy = skipped;
+    }
 }
 
 HWND xessFgBeginCreate(IUnknown* device, HWND realWindow, UINT* width, UINT* height, UINT format) {
@@ -1321,11 +1393,19 @@ void xessFgNoteCamera(const float rows[4][4], float frameMs) {
 
 void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11TemporalInputs& frame) {
     Bridge* b = g_bridge;
-    if (!b || ctx != b->context.Get() || !fgD3d11WantsTemporalInputs() || !frame.camera) return;
+    if (!b) return;
+    if (ctx != b->context.Get()) {
+        if (b->publishWrongContextTotal++ == 0) describeContextMismatch(*b, ctx);
+        ++b->publishWrongContext;
+        return;
+    }
+    if (!fgD3d11WantsTemporalInputs()) { ++b->publishNotWanted; return; }
+    if (!frame.camera) { ++b->publishNoCamera; return; }
     const uint32_t id = b->host.FrameId();
     b->sources.temporalId = b->nativeInputsId = 0;
     if (frame.xessSr && b->sharedXessQueue && b->nativeCandidateId == id) {
         b->nativeInputsId = id;
+        ++b->publishNativeXess;
         return;
     }
     float rows[6][4];
@@ -1338,11 +1418,19 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
     camera.frameMs = fgFrameTimeMs(ticks.QuadPart, b->lastPublishTicks, frequency.QuadPart, frame.frameMs);
     b->lastPublishTicks = ticks.QuadPart;
     camera.valid = true;
-    camera.parameters = fgCameraParameters(rows);
+    const char* cameraWhy = "";
+    camera.parameters = fgCameraParameters(rows, &cameraWhy);
+    if (!camera.parameters.valid) {
+        ++b->inputsCameraUnusable;
+        b->inputsCameraWhy = cameraWhy;
+    }
     b->host.NoteCamera(camera);
-    if (!frame.width || !frame.height || !frame.motion || !frame.depth) return;
+    if (!frame.width || !frame.height || !frame.motion || !frame.depth) { ++b->inputsNoTextures; return; }
     FlatComputeInternalScope internal;
-    if (!makeRenderInputs(*b, frame.width, frame.height) || FAILED(waitForSharedWrites(*b))) return;
+    if (!makeRenderInputs(*b, frame.width, frame.height) || FAILED(waitForSharedWrites(*b))) {
+        ++b->inputsSetupFailed;
+        return;
+    }
     auto& inputs = b->renderInputs;
     const auto copy = [&](SharedRenderTexture& texture, ID3D11Texture2D* source) {
         const HRESULT hr = copyShared(*b, texture.d11.Get(), texture.key.Get(), source);
@@ -1351,10 +1439,11 @@ void fgD3d11PublishTemporalInputs(ID3D11DeviceContext* ctx, const FgD3d11Tempora
             Log::get().note("%s: render input copy refused 0x%08X; presenting the game frame", b->host.Tag(), unsigned(hr));
         return hr == S_OK;
     };
-    if (!copy(inputs.motion, frame.motion) || !copy(inputs.depth, frame.depth)) return;
+    if (!copy(inputs.motion, frame.motion) || !copy(inputs.depth, frame.depth)) { ++b->inputsCopyFailed; return; }
     inputs.jitter = {frame.jitterX, frame.jitterY};
     inputs.reset = frame.reset || b->copiedHistory.NeedsReset(id);
     b->sources.temporalId = id;
+    ++b->inputsPublished;
 }
 
 bool xessFgHudFollows(const XessFgShipPose& ship) {
