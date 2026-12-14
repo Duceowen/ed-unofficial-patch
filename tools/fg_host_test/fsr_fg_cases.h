@@ -44,6 +44,55 @@ void testFsrCameraRefusalNames() {
           "a non-finite row names non-finite-row");
 }
 
+// fgRuntimeObject on fake COM objects: a 3DMigoto-style wrapper forwards QueryInterface(IUnknown) to the object it wraps.
+struct __declspec(uuid("6b1f53ef-27bc-4789-8f4a-edc0de000001")) IFgFakeContext : IUnknown {};
+struct FgFakeObject : IFgFakeContext {
+    FgFakeObject* identityTarget = nullptr;   // a wrapper's runtime object; null: this object is its own identity
+    bool answersInterface = true;             // false: QI for IFgFakeContext fails (an identity that cannot answer)
+    ULONG refs = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (riid == __uuidof(IUnknown)) {
+            FgFakeObject* id = identityTarget ? identityTarget : this;
+            id->AddRef();
+            *out = static_cast<IUnknown*>(id);
+            return S_OK;
+        }
+        if (riid == __uuidof(IFgFakeContext) && answersInterface) {
+            AddRef();
+            *out = static_cast<IFgFakeContext*>(this);
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+};
+
+void testRuntimeObjectBehindWrapper() {
+    FgFakeObject runtime, wrapper;
+    wrapper.identityTarget = &runtime;
+    IFgFakeContext* found = fgRuntimeObject<IFgFakeContext>(&wrapper);
+    check(found == &runtime, "a wrapper that forwards its identity yields the runtime's object");
+    check(runtime.refs == 2 && wrapper.refs == 1, "the runtime object comes back with one reference and nothing leaks");
+    if (found) found->Release();
+
+    FgFakeObject plain;
+    found = fgRuntimeObject<IFgFakeContext>(&plain);
+    check(found == &plain && plain.refs == 2, "an unwrapped object yields itself with a reference");
+    if (found) found->Release();
+
+    FgFakeObject mute, muted;
+    mute.answersInterface = false;
+    muted.identityTarget = &mute;
+    found = fgRuntimeObject<IFgFakeContext>(&muted);
+    check(found == &muted && muted.refs == 2 && mute.refs == 1,
+          "a wrapper whose identity cannot answer yields the wrapper, and the identity is released");
+    if (found) found->Release();
+    check(fgRuntimeObject<IFgFakeContext>(nullptr) == nullptr, "null yields null");
+}
+
 // Refused render-input tags say why: the host's own checks first, then the backend's.
 void testRenderInputRefusalNames() {
     auto fsr = makeFsrFgBackend();

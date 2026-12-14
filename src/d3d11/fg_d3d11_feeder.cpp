@@ -35,6 +35,7 @@
 #include "d3d11_dx12_bridge.h"
 #include "fg_host.h"
 #include "fg_camera_parameters.h"
+#include "fg_com_identity.h"
 #include "fg_backend_factory.h"
 #include "fg_d3d11_handoff.h"
 #include "flat_compute_readback.h"
@@ -297,6 +298,25 @@ bool openD3D12(Bridge& b, IUnknown* device, bool xessSr, char* why, size_t whySi
         return false;
     }
     b.d11->GetImmediateContext(b.context.GetAddressOf());
+    // A wrapper in the chain (EDHM's d3d11_edhm.dll) gave the game its own device and context; the game's draws and the flat
+    // resolve reach the runtime's, and publish on that context. Work on the runtime's context and its device.
+    if (b.context) {
+        ComPtr<ID3D11DeviceContext> runtime;
+        runtime.Attach(fgRuntimeObject(b.context.Get()));
+        if (runtime && runtime.Get() != b.context.Get()) {
+            ComPtr<ID3D11Device> runtimeDevice;
+            runtime->GetDevice(runtimeDevice.GetAddressOf());
+            if (runtimeDevice) {
+                char contextOwner[MAX_PATH], runtimeOwner[MAX_PATH];
+                vtableOwner(b.context.Get(), contextOwner, sizeof(contextOwner));
+                vtableOwner(runtimeDevice.Get(), runtimeOwner, sizeof(runtimeOwner));
+                Log::get().note("%s: the swap chain's device is wrapped (context vtable in %s); using the context and device "
+                                "behind it (device vtable in %s)", b.host.Tag(), contextOwner, runtimeOwner);
+                b.context = runtime;
+                b.d11 = runtimeDevice;
+            }
+        }
+    }
     if (!b.context || FAILED(b.context.As(&b.ctx4))) {
         std::snprintf(why, whySize, "the D3D11 context has no ID3D11DeviceContext4");
         return false;

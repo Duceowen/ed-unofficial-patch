@@ -51,6 +51,8 @@ MUTATIONS = (
      "bool HudCanFollow() const override { return true; }", "FSR-FG finds the UI by comparing", False),
     ("hud-hold", HOST, "const bool forceHold = pose.onFoot || !s.backend->HudCanFollow();",
      "const bool forceHold = pose.onFoot;", "cannot carry FOLLOW holds the HUD", False),
+    ("com-unwrap", "src/d3d11/fg_com_identity.h", "    return inner;\n}",
+     "    inner->Release();\n    object->AddRef();\n    return object;\n}", "forwards its identity yields the runtime", False),
     ("hud-source", BACKEND, "if (hudless) config.HUDLessColor", "if (false) config.HUDLessColor",
      "HOLD/FOLLOW and on-foot+menus", True),
     ("camera-receipt", BACKEND, "prepare.viewSpaceToMetersFactor = camera.viewSpaceToMeters;",
